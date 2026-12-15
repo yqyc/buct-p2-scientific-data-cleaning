@@ -126,18 +126,32 @@ python /skills/weekly-skill/scripts/clean_table.py INPUT.csv RULES.json OUTPUT_D
 
 ## 产物与状态
 
-每次成功运行生成四个文件：
+每次成功运行生成六个文件：
 
 | 文件 | 用途 |
 |---|---|
 | `input-snapshot.csv` | 原输入的逐字节副本 |
+| `cleaning-rules.json` | 实际执行规则的逐字节副本 |
 | `cleaned.csv` | 配置映射后的清洗表 |
 | `cleaning-actions.csv` | 行号、原列、原值、新值、动作、依据 |
-| `quality-report.json` | 状态、行列计数、缺失、动作分布、重复组、未映射列及哈希 |
+| `quality-report.json` | 状态、运行时、行列计数、逐字段缺失/缺失率/动作、重复组、未映射列及哈希 |
+| `quality-report.md` | 由同一 report 对象生成的可读摘要，与 JSON 共享计数和证据 |
 
 `completed` 表示规则执行完成且无待复核动作；`needs_review` 表示存在非法置空、越界或空主键等动作；`no_rows` 表示输入无数据行。三者都不等于通过领域专家验收。`imputation_performed` 固定为 `false`。
 
-质量报告中的输入快照、清洗表和动作表均带 SHA-256。若同一单元格同时发生单位换算和越界，其主动作记为 `out_of_range`，`detail` 同时包含原单位、换算因子和 QC 处置；该单元格不会再重复计为一条 `unit_converted` 动作。后续若修改任何结果，必须重跑或重新计算报告及哈希。
+`runtime` 保存实际 Python 版本、平台及输入/规则/输出目录名。每个目标字段记录输入/输出缺失数、缺失率和直接针对该字段的动作计数；分母为 0 时缺失率为 `null`，Markdown 显示 `N/A`。复合主键动作保留在重复组中，不拆成普通字段计数。
+
+质量报告中的输入快照、规则快照、清洗表、动作表和 Markdown 均带 SHA-256。若同一单元格同时发生单位换算和越界，其主动作记为 `out_of_range`，`detail` 同时包含原单位、换算因子和 QC 处置；该单元格不会再重复计为一条 `unit_converted` 动作。后续若修改任何结果，必须重跑或重新计算报告及哈希。
+
+## 仅凭输出目录独立复跑
+
+将原运行目录记为 `RUN`，另选一个不存在的新目录 `REPLAY`：
+
+```text
+python /skills/weekly-skill/scripts/clean_table.py RUN/input-snapshot.csv RUN/cleaning-rules.json REPLAY
+```
+
+在相同 Python 环境和相同脚本版本下，`cleaned.csv` 与动作表应逐字节一致；运行时的输入/规则文件名会按复跑参数如实变化。不要把复跑输出放回原目录。
 
 ## 明确限制
 

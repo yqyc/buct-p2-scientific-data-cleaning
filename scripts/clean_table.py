@@ -12,6 +12,7 @@ import csv
 import hashlib
 import io
 import json
+import platform
 import shutil
 import sys
 import unicodedata
@@ -63,6 +64,51 @@ def parse_decimal(text, decimal_comma, context):
         raise CleaningError(f"{context}: invalid decimal {text!r}") from exc
     require(parsed.is_finite(), f"{context}: non-finite numbers are not accepted")
     return parsed
+
+
+def missing_rate(count, total):
+    return count / total if total else None
+
+
+def markdown_report(report):
+    def rate_text(value):
+        return "N/A" if value is None else str(value)
+
+    lines = [
+        "# 数据质量报告", "",
+        f"- 状态：`{report['status']}`",
+        f"- 输入行数：{report['rows_input']}",
+        f"- 输出行数：{report['rows_output']}",
+        f"- 重复删除行数：{report['rows_removed_as_duplicates']}",
+        f"- 执行插补：{str(report['imputation_performed']).lower()}",
+        f"- Python：{report['runtime']['python_version']}",
+        f"- 平台：{report['runtime']['platform']}", "",
+        "## 字段级问题与动作", "",
+        "| 字段 | 输入缺失 | 输入缺失率 | 输出缺失 | 输出缺失率 | 动作计数 |",
+        "|---|---:|---:|---:|---:|---|",
+    ]
+    for target, column in report["columns"].items():
+        actions = "; ".join(f"{key}={value}" for key, value in column["actions_by_type"].items()) or "无"
+        lines.append(f"| {target} | {column['missing_input']} | {rate_text(column['missing_rate_input'])} | "
+                     f"{column['missing_output']} | {rate_text(column['missing_rate_output'])} | {actions} |")
+    lines.extend(["", "## 重复记录", ""])
+    if report["duplicate_groups"]:
+        for group in report["duplicate_groups"]:
+            lines.append(f"- 键 `{json.dumps(group['key'], ensure_ascii=False)}`：输入行 {group['input_rows']}；"
+                         f"保留 {group['kept_row']}；删除 {group['dropped_rows']}；理由：{group['reason']}")
+    else:
+        lines.append("无重复组。")
+    dropped = report["unmapped_source_columns_dropped"]
+    lines.extend(["", "## 未映射源字段", "",
+                  "、".join(f"`{name}`" for name in dropped) if dropped else "无。",
+                  "", "## 处理说明", ""])
+    lines.extend(f"- {note}" for note in report["notes"])
+    lines.extend(["", "## 源证据与哈希", "",
+                  "| 产物 | 文件 | SHA-256 |", "|---|---|---|"])
+    for name, artifact in report["artifacts"].items():
+        lines.append(f"| {name} | {artifact['path']} | `{artifact['sha256']}` |")
+    lines.extend(["", "JSON 报告保存同源的机器可读计数、运行时信息和产物哈希；Markdown 摘要不替代逐单元格动作记录。", ""])
+    return "\n".join(lines)
 
 
 def normalize_string(raw, rule):
@@ -367,10 +413,13 @@ def run(input_path, config_path, output_dir):
     require(not output_dir.exists(), f"output directory already exists: {output_dir}")
     output_dir.mkdir(parents=True)
     snapshot_path = output_dir / "input-snapshot.csv"
+    rules_snapshot_path = output_dir / "cleaning-rules.json"
     cleaned_path = output_dir / "cleaned.csv"
     actions_path = output_dir / "cleaning-actions.csv"
     report_path = output_dir / "quality-report.json"
+    markdown_path = output_dir / "quality-report.md"
     shutil.copyfile(input_path, snapshot_path)
+    shutil.copyfile(config_path, rules_snapshot_path)
     with cleaned_path.open("w", encoding="utf-8", newline="") as handle:
         writer = csv.DictWriter(handle, fieldnames=targets, extrasaction="ignore", lineterminator="\n")
         writer.writeheader()
@@ -381,17 +430,28 @@ def run(input_path, config_path, output_dir):
         writer.writeheader()
         writer.writerows(actions)
     action_counts = Counter(a["action"] for a in actions)
+    column_actions = {target: Counter() for target in targets}
+    for action in actions:
+        if action["target_column"] in column_actions:
+            column_actions[action["target_column"]][action["action"]] += 1
     report = {
-        "schema_version": "scientific-table-cleaning/v1",
+        "schema_version": "scientific-table-cleaning/v2",
         "status": status,
         "input": {"file_name": input_path.name, "sha256": sha256_bytes(input_bytes),
                   "encoding": encoding, "delimiter": delimiter},
         "rules": {"file_name": config_path.name, "sha256": sha256_bytes(config_bytes)},
+        "runtime": {"python_version": platform.python_version(), "platform": platform.platform(),
+                    "invocation": {"input": input_path.name, "rules": config_path.name,
+                                   "output_dir": output_dir.name}},
         "rows_input": len(rows), "rows_output": len(final_rows),
         "rows_removed_as_duplicates": len(rows) - len(final_rows),
         "actions_by_type": dict(sorted(action_counts.items())),
         "columns": {target: {"missing_input": missing_input[target],
-                             "missing_output": missing_output[target]} for target in targets},
+                             "missing_output": missing_output[target],
+                             "missing_rate_input": missing_rate(missing_input[target], len(rows)),
+                             "missing_rate_output": missing_rate(missing_output[target], len(final_rows)),
+                             "actions_by_type": dict(sorted(column_actions[target].items()))}
+                    for target in targets},
         "duplicate_groups": duplicate_groups,
         "unmapped_source_columns_dropped": unmapped,
         "imputation_performed": False,
@@ -400,10 +460,13 @@ def run(input_path, config_path, output_dir):
                   "Duplicate resolution follows the explicit workorder and preserves row-level evidence."],
         "artifacts": {}
     }
-    for key, path in [("input_snapshot", snapshot_path), ("cleaned_table", cleaned_path),
-                      ("cell_actions", actions_path)]:
+    for key, path in [("input_snapshot", snapshot_path), ("rules_snapshot", rules_snapshot_path),
+                      ("cleaned_table", cleaned_path), ("cell_actions", actions_path)]:
         report["artifacts"][key] = {"path": path.name, "sha256": sha256_file(path)}
     report["script"] = {"file_name": Path(__file__).name, "sha256": sha256_file(Path(__file__))}
+    markdown_path.write_text(markdown_report(report), encoding="utf-8")
+    report["artifacts"]["quality_report_markdown"] = {"path": markdown_path.name,
+                                                      "sha256": sha256_file(markdown_path)}
     report_path.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     return {"status": status, "rows_input": len(rows), "rows_output": len(final_rows),
             "actions": len(actions), "output_dir": str(output_dir),

@@ -50,9 +50,11 @@ python /skills/weekly-skill/scripts/clean_table.py /app/work/input.csv /app/work
 `OUTPUT_DIR` 必须不存在，脚本会生成：
 
 - `input-snapshot.csv`：与输入逐字节相同的快照；
+- `cleaning-rules.json`：与实际执行规则逐字节相同的快照，避免只留哈希却无法复跑；
 - `cleaned.csv`：仅含明确映射的目标列；
 - `cleaning-actions.csv`：行号、原字段、原值、新值、动作和依据；
-- `quality-report.json`：输入/输出/规则/脚本哈希、行列计数、缺失计数、重复组和状态。
+- `quality-report.json`：输入/输出/规则/脚本哈希、Python 与平台信息、行列计数、逐字段缺失数/缺失率/动作、重复组和状态；
+- `quality-report.md`：由同一个 report 对象生成的可读报告，不另写一套数字。
 
 脚本不填补任何值，不自动猜编码、单位、主键或日期。默认重复冲突报错；越界默认保留并标记。只有工单明确要求时才配置其他动作。
 
@@ -67,9 +69,9 @@ python /skills/weekly-skill/scripts/clean_table.py /app/work/input.csv /app/work
 
 ## 5. 报告必须由最终结果重算
 
-1. 重新打开保存后的 `cleaned.csv`、`cleaning-actions.csv` 和 `quality-report.json`，确认可解析、列名完整、行数一致。
-2. 核对 `rows_input = rows_output + rows_removed_as_duplicates`；逐列核对缺失计数、动作计数、重复组与输出是否一致。
-3. 核对输入快照和原输入的 SHA-256 相同，输出哈希与报告相同；抽查至少一个缺失、一个单位换算、一个真值 0 和每个重复组。
+1. 重新打开保存后的 `cleaned.csv`、`cleaning-actions.csv`、`quality-report.json` 和 `quality-report.md`，确认可解析、列名完整、行数一致，JSON 与 Markdown 的共享数字一致。
+2. 核对 `rows_input = rows_output + rows_removed_as_duplicates`；逐列核对缺失计数、缺失率、直接字段动作、重复组与输出是否一致。0 行分母的缺失率必须为 `null`。
+3. 核对输入快照和原输入、规则快照和实际规则的 SHA-256 相同，其他输出哈希与报告相同；抽查至少一个缺失、一个单位换算、一个真值 0 和每个重复组。仅凭输出目录中的输入与规则快照另选新目录复跑，清洗表和动作表应保持一致。
 4. 若案例要求后续统计、图表或查询，只使用确认可用的清洗值，保存实际代码/查询及来源定位。汇总表不支持时就明确不计算，不能用插补值制造统计结果。
 5. 报告数字不得凭自然语言另写。若人工或另一脚本继续修改清洗表，必须重新生成动作、计数和哈希。
 
